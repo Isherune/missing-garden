@@ -1,0 +1,24 @@
+{
+  "name": "missing-garden-mission",
+  "version": "1.0.0",
+  "description": "Missing Garden Mission - game edukasi cooperative untuk anak TK-SD (2 pemain, layar terbagi)",
+  "main": "main.js",
+  "author": "Kelompok Missing Garden Mission",
+  "scripts": {
+    "postinstall": "node -e \"require('fs').copyFileSync('node_modules/phaser/dist/phaser.min.js','phaser.min.js')\"",
+    "start": "electron .",
+    "dist": "electron-builder --win"
+  },
+  "devDependencies": {
+    "electron": "^31.0.0",
+    "electron-builder": "^24.13.3",
+    "phaser": "3.80.1"
+  },
+  "build": {
+    "appId": "id.unsrat.missinggarden",
+    "productName": "Missing Garden Mission",
+    "files": ["main.js", "split.html", "index.html", "phaser.min.js"],
+    "win": { "target": ["nsis", "portable"] },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true }
+  }
+}

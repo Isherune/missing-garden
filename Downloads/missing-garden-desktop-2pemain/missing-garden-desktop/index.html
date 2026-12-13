@@ -1,0 +1,776 @@
+<!DOCTYPE html>
+<html lang="id">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Missing Garden Mission - Game Edukasi Cooperative</title>
+  <style>
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: #d8f1ff;
+      overflow: hidden;
+      user-select: none;
+      -webkit-user-select: none;
+      font-family: 'Trebuchet MS', 'Quicksand', 'Arial', sans-serif;
+    }
+
+    #game {
+      width: 100vw;
+      height: 100vh;
+    }
+  </style>
+  <script src="phaser.min.js"></script>
+</head>
+
+<body>
+  <div id="game"></div>
+  <script>
+    /**
+     * Missing Garden Mission (MGM) - Edisi Cooperative Ramah Anak TK & SD
+     */
+
+    /* ==========================================================================
+       1. DATA & STATE MANAGEMENT
+       ========================================================================== */
+    const SLOT = (new URLSearchParams(location.search).get('p') | 0) ? 1 : 0; // 0 = Pemain 1 (kiri), 1 = Pemain 2 (kanan)
+    const STORAGE_KEY = 'mgm_coop_v2_p' + SLOT;
+    const AVATARS = [
+      { ic: '🐰', n: 'Kelinci Ceria' },
+      { ic: '🐻', n: 'Beruang Sahabat' },
+      { ic: '🦊', n: 'Rubah Cerdik' },
+      { ic: '🐱', n: 'Kucing Cekatan' },
+      { ic: '🐶', n: 'Anjing Setia' },
+      { ic: '🐼', n: 'Panda Riang' }
+    ];
+
+    let D = {};
+    try { D = JSON.parse(localStorage.getItem(STORAGE_KEY)) || {}; } catch (e) { D = {}; }
+
+    let S = Object.assign({
+      mode: 'TK',
+      players: [
+        { name: 'Kelinci Ceria', avatar: '🐰' },
+        { name: 'Beruang Sahabat', avatar: '🐻' }
+      ],
+      done: [],
+      progress: 0,
+      helps: 0,
+      stats: {}
+    }, D.S || {});
+
+    let O = Object.assign({ snd: 1, music: 1, voice: 1, skip: 0 }, D.O || {});
+
+    function save() {
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ S, O })); } catch (e) { }
+    }
+
+    function resetGame() {
+      S.done = [];
+      S.progress = 0;
+      S.helps = 0;
+      S.stats = {};
+      save();
+    }
+
+    /* ==========================================================================
+       MULTIPLAYER 2 LAYAR: sinkronisasi antar layar + kursor virtual keyboard
+       ========================================================================== */
+    let GAME;
+    const Sync = {
+      cbs: {}, ui: null,
+      post(m) { parent.postMessage(Object.assign({ mgm: 1, slot: SLOT }, m), '*'); },
+      rl(m) { this.post({ t: 'rl', m }); },   // kirim ke layar teman
+      bc(m) { this.post({ t: 'bc', m }); },   // kirim ke kedua layar
+      // Tunggu sampai KEDUA pemain sampai di titik yang sama, baru lanjut
+      barrier(tag, data, cb, s) {
+        this.cbs[tag] = cb;
+        if (s) {
+          this.ui && this.ui.destroy();
+          const h = getHelper(SLOT);
+          this.ui = s.add.container(0, 0).setDepth(40);
+          this.ui.add([R(s, 870, 360, 820, 720, 0x000000, 0.35).setInteractive(), Card(s, 870, 360, 560, 130, 0xfffdf5, 0xffd25e, 5, 24), T(s, 870, 360, `⏳ Menunggu ${h.avatar} ${h.name}...`, 28, '#2c6e2a', 520)]);
+        }
+        this.post({ t: 'barrier', tag, data });
+      }
+    };
+    const goScene = key => { const cur = GAME.scene.getScenes(true)[0]; cur ? cur.scene.start(key) : GAME.scene.start(key); };
+
+    const CUR = (() => {
+      const el = document.createElement('div');
+      el.style.cssText = 'position:fixed;left:0;top:0;width:38px;height:38px;margin:-19px 0 0 -19px;border-radius:50%;box-sizing:border-box;pointer-events:none;z-index:99;font:bold 13px Arial;color:#222;text-align:center;line-height:30px;background:rgba(255,255,255,.55);border:4px solid ' + (SLOT ? '#eb5757' : '#2f80ed');
+      el.textContent = 'P' + (SLOT + 1);
+      document.body.appendChild(el);
+      const k = { u: 0, l: 0, d: 0, r: 0 }, tp = { u: 0, l: 0, d: 0, r: 0 }; // tp = ketukan singkat (tetap bergeser walau tombol cepat dilepas)
+      let x = 870, y = 360, act = false, held = 0, t0 = performance.now(), over = false;
+      const fire = (type, c, b) => {
+        const cx = b.left + x * b.width / 1280, cy = b.top + y * b.height / 720;
+        c.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, screenX: cx, screenY: cy, button: 0, buttons: act ? 1 : 0 }));
+      };
+      const emit = type => { const c = document.querySelector('#game canvas'); if (c) fire(type, c, c.getBoundingClientRect()); };
+      const loop = t => {
+        const dt = Math.min(0.05, (t - t0) / 1000); t0 = t;
+        const c = document.querySelector('#game canvas');
+        if (c) {
+          const b = c.getBoundingClientRect();
+          if (!over) { over = true; fire('mouseover', c, b); }
+          const dx = (k.r || tp.r) - (k.l || tp.l), dy = (k.d || tp.d) - (k.u || tp.u);
+          tp.u = tp.l = tp.d = tp.r = 0;
+          if (dx || dy) {
+            held += dt; const sp = (420 + Math.min(held, 1) * 520) * dt, n = Math.hypot(dx, dy);
+            x = Math.max(0, Math.min(1280, x + dx / n * sp)); y = Math.max(0, Math.min(720, y + dy / n * sp));
+            fire('mousemove', c, b);
+          } else held = 0;
+          el.style.transform = `translate(${b.left + x * b.width / 1280}px,${b.top + y * b.height / 720}px)`;
+        }
+        requestAnimationFrame(loop);
+      };
+      requestAnimationFrame(loop);
+      return {
+        key(n, down) {
+          if (n !== 'a') { k[n] = down ? 1 : 0; if (down) tp[n] = 1; return; }
+          if (down === act) return;
+          if (down) emit('mousemove');
+          act = down; el.style.background = down ? (SLOT ? '#eb5757' : '#2f80ed') : 'rgba(255,255,255,.55)';
+          emit(down ? 'mousedown' : 'mouseup');
+        }
+      };
+    })();
+
+    window.addEventListener('message', e => {
+      const m = e.data; if (!m || !m.mgm) return;
+      if (m.t === 'go') {
+        const cb = Sync.cbs[m.tag]; delete Sync.cbs[m.tag];
+        Sync.ui && Sync.ui.destroy(); Sync.ui = null; cb && cb(m.all);
+      } else if (m.t === 'key') {
+        if (m.down && !SLOT && O.music) BGM.start();   // musik latar hanya dari layar kiri
+        CUR.key(m.k, m.down);
+      } else if (m.t === 'msg') {
+        const x = m.m;
+        if (x.k === 'stopvoice') KellyVoice.stop();    // suara Kelly tidak bertumpuk
+        if (x.k === 'mode') { S.mode = x.v; save(); GAME.scene.isActive('Setup') && GAME.scene.getScene('Setup').scene.restart(); }
+        if (x.k === 'menu') { Sync.cbs = {}; Sync.ui = null; KellyVoice.stop(); goScene('Menu'); }
+      }
+    });
+    // cadangan: kalau fokus keyboard ada di layar game, teruskan tombolnya ke halaman induk
+    ['keydown', 'keyup'].forEach(ev => addEventListener(ev, e => {
+      if (/^(Arrow|Space|Enter)/.test(e.code)) e.preventDefault();
+      Sync.post({ t: 'raw', code: e.code, down: ev === 'keydown' });
+    }));
+
+    const shuf = arr => arr.map(x => [Math.random(), x]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
+    const pick = arr => arr[Math.random() * arr.length | 0];
+    const FONT_FAMILY = "'Trebuchet MS', 'Quicksand', 'Arial', sans-serif";
+
+    const ROLES = [
+      { id: 'angka', n: 'Penjaga Angka', ic: '🔢', task: 'Hitung buah segar ke keranjang', eff: 'Keranjang penuh buah manis berkilau!', m: 'mangka' },
+      { id: 'huruf', n: 'Penjaga Huruf', ic: '🔤', task: 'Pilih huruf awal dari gambar', eff: 'Papan nama kebun bercahaya terang!', m: 'mhuruf' },
+      { id: 'warna', n: 'Penjaga Warna & Bentuk', ic: '🎨', task: 'Sortir sayuran sesuai pot', eff: 'Tunas kebun mekar dengan aneka warna!', m: 'mwarna' },
+      { id: 'kata', n: 'Penjaga Kata', ic: '📝', task: 'Susun huruf acak jadi kata lengkap', eff: 'Papan kata ajaib bersinar di kebun!', m: 'mkata' }
+    ];
+
+    function getPlayer(index) {
+      if (!S.players || S.players.length === 0) return { name: 'Pemain 1', avatar: '🐰' };
+      return S.players[index % S.players.length];
+    }
+    function getHelper(index) {
+      if (!S.players || S.players.length <= 1) return { name: 'Teman', avatar: '🤝' };
+      return S.players[(index + 1) % S.players.length];
+    }
+
+    const G_CHEERS = ['Horeee! Jawabanmu pintar sekali!', 'Wah, hebat banget! Kamu benar!', 'Kompak sekali! Kerja sama yang luar biasa!'];
+
+    /* ==========================================================================
+       2. SISTEM SUARA & NARASI KELLY
+       ========================================================================== */
+    const KellyVoice = {
+      currentAudio: null,
+      speak(text, onEnd) {
+        if (!O.voice) { if (onEnd) onEnd(); return; }
+        this.stop();
+        Sync.rl({ k: 'stopvoice' });
+        let clean = text.replace(/[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu, '').replace(/[·—]/g, ' ').replace(/\s+/g, ' ').trim();
+        if (!clean) { if (onEnd) onEnd(); return; }
+        if (clean.length > 170) {
+          const parts = clean.split(/[.!?]/).filter(p => p.trim().length > 0);
+          clean = parts.slice(0, 2).join('. ') + '!';
+        }
+        let hasEnded = false;
+        const finish = () => { if (!hasEnded) { hasEnded = true; this.currentAudio = null; if (onEnd) onEnd(); } };
+
+        const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=id&client=tw-ob&q=${encodeURIComponent(clean)}`;
+        const audio = new Audio();
+        this.currentAudio = audio;
+        audio.playbackRate = 1.05;
+        audio.onended = finish;
+        audio.onerror = () => { this.speakOfflineFemale(clean, finish); };
+        try {
+          const playPromise = audio.play();
+          if (playPromise !== undefined) playPromise.catch(() => this.speakOfflineFemale(clean, finish));
+        } catch (e) { this.speakOfflineFemale(clean, finish); }
+      },
+      speakOfflineFemale(clean, onEnd) {
+        if (!window.speechSynthesis) { if (onEnd) onEnd(); return; }
+        try {
+          window.speechSynthesis.cancel();
+          const voices = window.speechSynthesis.getVoices() || [];
+          const femaleVoice = voices.find(v => {
+            const n = (v.name || '').toLowerCase();
+            if (n.includes('andika') || n.includes('david') || n.includes('male') || n.includes('pria')) return false;
+            return n.includes('gadis') || n.includes('female') || n.includes('wanita') || n.includes('putri');
+          });
+          if (!femaleVoice) { if (onEnd) onEnd(); return; }
+          const u = new SpeechSynthesisUtterance(clean);
+          u.voice = femaleVoice; u.lang = femaleVoice.lang || 'id-ID'; u.pitch = 1.35; u.rate = 1.05;
+          u.onend = onEnd; u.onerror = onEnd;
+          window.speechSynthesis.speak(u);
+        } catch (e) { if (onEnd) onEnd(); }
+      },
+      stop() {
+        if (this.currentAudio) { try { this.currentAudio.pause(); this.currentAudio.currentTime = 0; this.currentAudio = null; } catch (e) { } }
+        if (window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch (e) { } }
+      }
+    };
+
+    let audioCtx = null;
+    function getAudioContext() {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      return audioCtx;
+    }
+
+    const SFX = {
+      tone(freq, duration = 0.12, type = 'sine', volume = 0.08) {
+        if (!O.snd) return;
+        try {
+          const ctx = getAudioContext();
+          const o = ctx.createOscillator(); const g = ctx.createGain();
+          o.type = type; o.frequency.setValueAtTime(freq, ctx.currentTime);
+          g.gain.setValueAtTime(volume, ctx.currentTime);
+          g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + duration);
+          const pn = ctx.createStereoPanner(); pn.pan.value = SLOT ? 0.7 : -0.7; o.connect(g); g.connect(pn); pn.connect(ctx.destination);
+          o.start(); o.stop(ctx.currentTime + duration);
+        } catch (e) { }
+      },
+      click() { this.tone(540, 0.05, 'triangle', 0.05); },
+      pop() { this.tone(620, 0.08, 'sine', 0.09); },
+      count(n) {
+        const scale = [261.63, 293.66, 329.63, 349.23, 392.00, 440.00, 493.88, 523.25, 587.33, 659.25, 783.99, 880.00];
+        this.tone(scale[Math.min(n, scale.length - 1)], 0.15, 'triangle', 0.09);
+      },
+      yay() {
+        if (!O.snd) return;
+        try { [523.25, 659.25, 783.99, 1046.50].forEach((f, i) => setTimeout(() => this.tone(f, 0.22, 'triangle', 0.08), i * 75)); } catch (e) { }
+      },
+      nay() { this.tone(370, 0.15, 'sine', 0.07); setTimeout(() => this.tone(310, 0.2, 'sine', 0.07), 110); },
+      assist() {
+        if (!O.snd) return;
+        try { [440, 659.25, 880, 1174.66].forEach((f, i) => setTimeout(() => this.tone(f, 0.16, 'sine', 0.06), i * 60)); } catch (e) { }
+      }
+    };
+
+    const BGM = (() => {
+      let ctx, gainNode, timer, step = 0, isPlaying = false;
+      const P = [523.25, 587.33, 659.25, 783.99, 880.00];
+      const MEL = [0, 2, 1, 3, 2, 4, 3, 2, 1, 3, 2, 0, 1, 2, 4, 3];
+      function init() {
+        ctx = getAudioContext();
+        if (!gainNode) { gainNode = ctx.createGain(); gainNode.connect(ctx.destination); }
+        gainNode.gain.setValueAtTime(O.music === 2 ? 0.06 : (O.music === 1 ? 0.03 : 0), ctx.currentTime);
+      }
+      function tick() {
+        if (!isPlaying || O.music === 0) return;
+        init();
+        const t = ctx.currentTime + 0.05;
+        const vol = 0.45; const freq = P[MEL[step % MEL.length]];
+        const o = ctx.createOscillator(); const g = ctx.createGain();
+        o.type = 'triangle'; o.frequency.value = freq;
+        g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + 0.03); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+        o.connect(g); g.connect(gainNode);
+        o.start(t); o.stop(t + 0.33);
+        if (step % 4 === 0) {
+          const o2 = ctx.createOscillator(); const g2 = ctx.createGain();
+          o2.type = 'sine'; o2.frequency.value = P[0] / 2;
+          g2.gain.setValueAtTime(0.0001, t); g2.gain.linearRampToValueAtTime(0.25, t + 0.03); g2.gain.exponentialRampToValueAtTime(0.0001, t + 0.45);
+          o2.connect(g2); g2.connect(gainNode); o2.start(t); o2.stop(t + 0.5);
+        }
+        step++; timer = setTimeout(tick, 300);
+      }
+      return {
+        start() { if (isPlaying || O.music === 0) return; init(); isPlaying = true; step = 0; tick(); },
+        stop() { isPlaying = false; clearTimeout(timer); },
+        updateVolume() { if (!gainNode || !ctx) return; gainNode.gain.setValueAtTime(O.music === 2 ? 0.06 : (O.music === 1 ? 0.03 : 0), ctx.currentTime); if (O.music === 0) this.stop(); else if (!isPlaying) this.start(); }
+      };
+    })();
+    document.addEventListener('pointerdown', () => { if (O.music) BGM.start(); }, { once: true });
+
+
+    /* ==========================================================================
+       3. UI BUILDER (MEMPERBAIKI BUG HITBOX DI SEMUA ELEMEN)
+       ========================================================================== */
+    function R(s, x, y, w, h, col, alpha = 1) { return s.add.rectangle(x, y, w, h, col, alpha); }
+
+    function Card(s, x, y, w, h, bg = 0xffffff, stroke = 0xbfe3b4, strokeW = 4, rad = 16) {
+      const g = s.add.graphics();
+      g.fillStyle(bg, 1);
+      g.fillRoundedRect(x - w / 2, y - h / 2, w, h, rad);
+      if (strokeW > 0) { g.lineStyle(strokeW, stroke, 1); g.strokeRoundedRect(x - w / 2, y - h / 2, w, h, rad); }
+      return g;
+    }
+
+    function T(s, x, y, txt, sz = 26, col = '#2b3a2b', wrapW = 720) {
+      return s.add.text(x, y, txt, { fontFamily: FONT_FAMILY, fontSize: sz + 'px', color: col, align: 'center', wordWrap: { width: wrapW } }).setOrigin(0.5);
+    }
+
+    function Btn(s, x, y, label, fn, w = 180, col = 0x3f8f3a, fs = 24) {
+      const c = s.add.container(x, y);
+      const bg = s.add.rectangle(0, 0, w, 56, col).setStrokeStyle(4, 0x276625);
+      const tx = T(s, 0, 0, label, fs, '#ffffff', w - 10);
+      c.add([bg, tx]);
+
+      // PERBAIKAN FATAL BUG 1: HitArea diselaraskan ke titik tengah (0,0) agar Container bisa di-klik tepat di tulisan!
+      c.setSize(w, 56);
+      c.setInteractive(new Phaser.Geom.Rectangle(0, 0, w, 56), Phaser.Geom.Rectangle.Contains); // hitbox Container dihitung dari pojok kiri-atas (origin = w/2, 28), jadi mulai dari 0,0
+      c.input.cursor = 'pointer';
+
+      let enabled = true;
+      c.setEnabled = function (state) {
+        enabled = state;
+        c.setAlpha(state ? 1 : 0.55);
+      };
+
+      c.on('pointerdown', () => {
+        if (!enabled) return;
+        SFX.click();
+        s.tweens.add({ targets: c, scale: 0.94, duration: 60, yoyo: true });
+        fn && fn();
+      });
+      c.on('pointerover', () => { if (enabled) c.setScale(1.05); });
+      c.on('pointerout', () => { if (enabled) c.setScale(1.0); });
+
+      return c;
+    }
+
+    function mkField(s, x, y, w, ph, initVal) {
+      const o = { value: initVal || '', ph, cur: false };
+      o.box = s.add.rectangle(x, y, w, 52, 0xffffff).setStrokeStyle(3, 0xbfe3b4).setInteractive({ useHandCursor: true });
+      o.label = s.add.text(x - w / 2 + 16, y, '', { fontFamily: FONT_FAMILY, fontSize: '20px', color: '#9aa39a' }).setOrigin(0, 0.5);
+      const draw = () => {
+        o.label.setColor(o.value ? '#2b3a2b' : '#9aa39a');
+        o.label.setText((o.value || o.ph) + ((s.nf === o && o.cur) ? '|' : ''));
+      };
+      o.type = c => { if (o.value.length < 15) { o.value += c; draw(); } };
+      o.backspace = () => { o.value = o.value.slice(0, -1); draw(); };
+      o.setValue = v => { o.value = v; draw(); };
+      o.box.on('pointerdown', () => {
+        if (s.nf && s.nf !== o) s.nf.box.setStrokeStyle(3, 0xbfe3b4);
+        s.nf = o;
+        o.box.setStrokeStyle(4, 0xff9f1c);
+        draw();
+      });
+      s.time.addEvent({ delay: 500, loop: true, callback: () => { if (s.nf === o) { o.cur = !o.cur; draw(); } } });
+      draw();
+      return o;
+    }
+
+    function Say(s, text, onSkip) {
+      s.kb && s.kb.destroy();
+      KellyVoice.stop(); KellyVoice.speak(text);
+      const g = s.kb = s.add.container(0, 0).setDepth(15);
+      const bg = Card(s, 870, 645, 780, 116, 0xffffff, 0xffd25e, 5, 20);
+      const bunny = s.add.text(510, 645, '🐰', { fontSize: '76px' }).setOrigin(0.5);
+      s.tweens.add({ targets: bunny, scaleY: { from: 1, to: 1.08 }, duration: 600, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+      const msg = T(s, onSkip ? 800 : 870, 645, text, 23, '#2b3a2b', onSkip ? 550 : 680);
+      g.add([bg, bunny, msg]);
+      if (onSkip) g.add(Btn(s, 1170, 645, 'Lewati', () => { KellyVoice.stop(); onSkip(); }, 120, 0x9aa39a, 19));
+    }
+
+    function Talk(s, lines, onComplete, buttonLabel = 'Lanjut') {
+      if (typeof lines === 'string') lines = [lines];
+      s.kbtn && s.kbtn.destroy();
+      if (O.skip) { s.kb && s.kb.destroy(); onComplete && onComplete(); return; }
+      let idx = 0;
+      const skipAll = () => { KellyVoice.stop(); idx = lines.length - 1; render(); };
+      const advance = () => {
+        KellyVoice.stop();
+        if (idx >= lines.length - 1) { s.kbtn && s.kbtn.destroy(); s.kb && s.kb.destroy(); onComplete && onComplete(); return; }
+        idx++; render();
+      };
+      const render = () => {
+        const isLast = idx === lines.length - 1;
+        Say(s, lines[idx], isLast ? null : skipAll);
+        if (s.kbtn) s.kbtn.list[1].setText(isLast ? buttonLabel : 'Lanjut');
+      };
+      s.kbtn = Btn(s, 870, 545, 'Lanjut', advance, 200, 0x3f8f3a, 24).setDepth(16);
+      render();
+    }
+
+    /* HUB & KEBUN */
+    const GC = [0x9a9a7a, 0x8fae68, 0x7fbf58, 0x6fc94e, 0x5cc43c];
+    const PL = [
+      ['🥀', '🍂', '🥀'], ['🌱', '🥀', '🌱'], ['🌱', '🌿', '🌿'], ['🌿', '🌷', '🌿'], ['🌻', '🌷', '🌺']
+    ];
+    const SPC = [0x8c8c74, 0x9fcf7a, 0x8fe36a, 0x7df25a, 0x5cff3c];
+
+    function Base(s, turnTitle = '', helperTitle = '') {
+      s.G && s.G.destroy(); s.H && s.H.destroy();
+      const stage = Math.min(4, Math.floor(S.progress / 25));
+      const g = s.G = s.add.container(0, 0).setDepth(-1);
+      const sa = [0.22, 0.4, 0.6, 0.82, 1.0][stage];
+
+      const glow = s.add.circle(230, 290, 95 + stage * 16, SPC[stage], sa * 0.35);
+      const core = s.add.circle(230, 290, 55 + stage * 11, SPC[stage], sa);
+      s.tweens.add({ targets: [glow, core], scale: { from: 0.92, to: 1.14 }, duration: 1500 - stage * 160, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+
+      const tx = 110;
+      g.add([
+        R(s, 230, 360, 460, 720, 0xcfe9f7), R(s, 230, 530, 460, 380, GC[stage]), glow, core,
+        T(s, 230, 440, 'Roh Kebun Ceria', 22, '#214d1f'),
+        s.add.rectangle(tx, 297, 34, 86, 0x8a5a3c),
+        s.add.circle(tx, 228, 54, 0x4f9142), s.add.circle(tx - 40, 248, 46, 0x5aa94c),
+        s.add.circle(tx + 40, 248, 46, 0x5aa94c), s.add.circle(tx, 190, 42, 0x6abf57)
+      ]);
+      PL[stage].forEach((emoji, i) => g.add(s.add.text(80 + i * 150, 600, emoji, { fontFamily: FONT_FAMILY, fontSize: '62px' }).setOrigin(0.5, 1)));
+
+      if (stage === 4) { const ani = T(s, 230, 655, '🐝 🦋 🐿️ 🍎', 42); g.add(ani); s.tweens.add({ targets: ani, y: 645, duration: 800, yoyo: true, repeat: -1 }); }
+      g.add(R(s, 230, 360, 460, 720, 0x777777, [0.45, 0.3, 0.18, 0.08, 0][stage]));
+
+      const h = s.H = s.add.container(0, 0).setDepth(10);
+      h.add([
+        R(s, 640, 28, 1280, 56, 0xfffdf5).setStrokeStyle(2, 0xcae8c2),
+        T(s, 160, 28, '🌱 Missing Garden', 22, '#2c6e2a')
+      ]);
+      const menuBtn = T(s, 320, 28, '🏠 Menu', 20, '#2c6e2a').setInteractive({ useHandCursor: true });
+      menuBtn.on('pointerdown', () => { KellyVoice.stop(); Sync.bc({ k: 'menu' }); });
+      h.add(menuBtn);
+
+      if (turnTitle) h.add(s.add.text(420, 28, turnTitle, { fontFamily: FONT_FAMILY, fontSize: '20px', color: '#1c4a1a' }).setOrigin(0, 0.5));
+      if (helperTitle) h.add(s.add.text(740, 28, '🤝 Dibantu: ' + helperTitle, { fontFamily: FONT_FAMILY, fontSize: '19px', color: '#0d6b82' }).setOrigin(0, 0.5));
+
+      h.add([R(s, 1140, 28, 200, 22, 0xe5ecd9).setStrokeStyle(2, 0xbac9a9), s.add.rectangle(1040, 28, S.progress * 2.0, 20, 0x3f8f3a).setOrigin(0, 0.5), T(s, 1248, 28, S.progress + '%', 19, '#2c6e2a')]);
+    }
+
+    function ShowModal(s, title, contentLines, extraFn) {
+      const g = s.add.container(0, 0).setDepth(25);
+      g.add(R(s, 640, 360, 1280, 720, 0x000000, 0.5).setInteractive());
+      g.add([Card(s, 640, 360, 760, 520, 0xfffdf5, 0x9cc98f, 5, 24), T(s, 640, 150, title, 36, '#2c6e2a')]);
+      if (typeof contentLines === 'string') g.add(T(s, 640, 320, contentLines, 22, '#2b3a2b', 680));
+      else if (Array.isArray(contentLines)) contentLines.forEach((line, i) => g.add(T(s, 640, 210 + i * 36, line, 21, '#2b3a2b', 680)));
+      extraFn && extraFn(g);
+      g.add(Btn(s, 640, 560, 'Tutup', () => g.destroy(), 180, 0x6aa84f, 22));
+    }
+
+    class MenuScene extends Phaser.Scene {
+      constructor() { super('Menu'); }
+      create() {
+        Base(this, '');
+        const startGame = all => {
+          if (all.some(d => d.c === 'new')) { resetGame(); this.scene.start('Setup'); }
+          else { S.done = S.done.slice(0, Math.min(...all.map(d => d.n))); S.progress = S.done.length * 25; save(); this.scene.start('Play'); }
+        };
+        const showMenuUI = () => {
+          T(this, 870, 140, '🌱 Missing Garden Mission', 50, '#2c6e2a', 760);
+          T(this, 870, 205, 'Game Edukasi Bekerja Sama untuk Anak TK & SD', 24, '#396934');
+          T(this, 870, 245, `Tingkat Saat Ini: ${S.mode === 'TK' ? '🌱 Mode TK (Pemula)' : '🌿 Mode SD (Tantangan)'}`, 20, '#557d4a');
+
+          let startY = 310;
+          if (S.players.length && S.done.length > 0 && S.done.length < 4) {
+            Btn(this, 870, startY, `Lanjutkan Kebun (${S.progress}%)`, () => Sync.barrier('start', { c: 'resume', n: S.done.length }, startGame, this), 340, 0x2e8b28, 24); startY += 72;
+          }
+          Btn(this, 870, startY, 'Mulai Petualangan Baru', () => {
+            Talk(this, ['Halo teman-teman! Aku Kelly si Kelinci!', 'Kebun Ceria sedang layu dan butuh bantuan kalian.', 'Yuk, kita pilih teman-teman yang akan menjaga kebun!'], () => Sync.barrier('start', { c: 'new' }, startGame, this), 'Ayo!');
+          }, 340, 0x3f8f3a, 24); startY += 72;
+          Btn(this, 870, startY, 'Pengaturan Suara', () => {
+            ShowModal(this, 'Suara', 'Gunakan F11 untuk layar penuh', g => {
+              g.add(Btn(this, 640, 240, 'Bunyi: ' + (O.snd ? 'ON' : 'OFF'), () => { O.snd = !O.snd; save(); this.scene.restart(); }, 240));
+              g.add(Btn(this, 640, 310, 'Suara Kelly: ' + (O.voice ? 'ON' : 'OFF'), () => { O.voice = !O.voice; save(); this.scene.restart(); }, 240));
+            });
+          }, 340, 0x5aa94c, 22);
+        };
+        (S.players.length && S.done.length > 0 && S.done.length < 4) ? Talk(this, 'Selamat datang kembali! Yuk, kita lanjutkan!', showMenuUI, 'Lanjut') : showMenuUI();
+      }
+    }
+
+    let playerAvatars = [0, 1];
+    class SetupScene extends Phaser.Scene {
+      constructor() { super('Setup'); }
+      create() {
+        Base(this, `Pemain ${SLOT + 1} · Persiapan`);
+        T(this, 870, 90, 'Ayo Pilih Teman Penjaga!', 36, '#2c6e2a');
+        const setMode = m => { S.mode = m; save(); Sync.rl({ k: 'mode', v: m }); this.scene.restart(); };
+        T(this, 670, 170, 'Tingkat:', 22, '#2c6e2a');
+        Btn(this, 780, 170, '🌱 TK (Pemula)', () => setMode('TK'), 180, S.mode === 'TK' ? 0xe0a800 : 0x7fae68, 20);
+        Btn(this, 980, 170, '🌿 SD (Tantangan)', () => setMode('SD'), 190, S.mode === 'SD' ? 0xe0a800 : 0x7fae68, 20);
+
+        T(this, 870, 255, `Pemain ${SLOT + 1}`, 28, '#2c6e2a');
+        let av = AVATARS[playerAvatars[SLOT]];
+        const avBtn = this.add.text(870, 340, av.ic, { fontSize: '96px' }).setOrigin(0.5).setInteractive({ useHandCursor: true });
+        const nm = T(this, 870, 425, av.n, 28, '#214d1f');
+        T(this, 870, 465, '(klik ikon hewan untuk ganti karakter)', 18, '#557d4a');
+        avBtn.on('pointerdown', () => { playerAvatars[SLOT] = (playerAvatars[SLOT] + 1) % AVATARS.length; av = AVATARS[playerAvatars[SLOT]]; avBtn.setText(av.ic); nm.setText(av.n); SFX.click(); });
+
+        Say(this, 'Klik ikon hewan untuk ganti karakter, lalu tekan tombol hijau!');
+        Btn(this, 870, 530, 'Siap! 🚀', () => {
+          Sync.barrier('setup', { name: av.n, avatar: av.ic }, all => {
+            S.players = all.map(d => ({ name: d.name, avatar: d.avatar }));
+            S.done = []; S.progress = 0; save();
+            Talk(this, ['Hore! Ada 2 sahabat hebat!', 'Di kebun ini kita saling membantu. Ayo lihat tugas kita!'], () => this.scene.start('Intro'));
+          }, this);
+        }, 360, 0x3f8f3a, 22);
+      }
+    }
+
+    class IntroScene extends Phaser.Scene {
+      constructor() { super('Intro'); }
+      create() {
+        Base(this, 'Pembagian Peran Sahabat');
+        ROLES.forEach((r, i) => {
+          const y = 135 + i * 102; const h = getHelper(SLOT);
+          Card(this, 870, y, 740, 90, 0xf4fbeF, 0x9cc98f, 3, 16);
+          this.add.text(540, y, r.ic, { fontSize: '46px' }).setOrigin(0.5);
+          T(this, 890, y - 18, `Misi ${i + 1}: ${r.n}`, 23, '#21541f', 580);
+          T(this, 890, y + 16, `Tugas: ${r.task} (🤝 Dibantu: ${h.name})`, 19, '#396934', 580);
+        });
+        Talk(this, ['Kalian berdua mengerjakan misi yang sama.', 'Misi berikutnya terbuka kalau kalian berdua sudah selesai!', 'Gunakan tombol 🤝 Bantuan Teman jika kesulitan!', 'Ayo kita mulai!'], () => this.scene.start('Play', { first: true }), 'Mulai Misi!');
+      }
+    }
+
+    class PlayScene extends Phaser.Scene {
+      constructor() { super('Play'); }
+      initContainer(title) { this.containerActive && this.containerActive.destroy(); this.containerActive = this.add.container(0, 0); this.containerActive.add(T(this, 870, 88, title, 30, '#2c6e2a')); return this.containerActive; }
+      create(data) {
+        this.isProcessing = false; const roleIdx = ROLES.findIndex(r => !S.done.includes(r.id));
+        if (roleIdx < 0) return this.scene.start('Final');
+        const role = ROLES[roleIdx]; const p = getPlayer(SLOT); const h = getHelper(SLOT);
+        Base(this, `Pemain ${SLOT + 1}: ${p.avatar} ${p.name}`, `${h.avatar} ${h.name}`);
+        const start = () => this[role.m](roleIdx, p, h);
+        data?.first ? start() : Talk(this, [`${p.avatar} ${p.name}, misimu: ${role.n}!`, `Selesaikan bersama ${h.avatar} ${h.name} ya!`], start, 'Mulai!');
+      }
+      setFeedback(txt, pos) { Say(this, (pos ? '✨ ' : '💡 ') + txt); }
+
+      /* MISI 1 */
+      mangka(roleIdx, act, hlp) {
+        let rd = 0; let tgt = 3; let itm = Array(12).fill(0);
+        const next = () => {
+          this.isProcessing = false; tgt = S.mode === 'TK' ? (2 + Math.floor(Math.random() * 4)) : (4 + Math.floor(Math.random() * 6)); itm = Array(12).fill(0);
+          draw(); Say(this, `Masukkan tepat ${tgt} buah apel ke dalam keranjang ya!`);
+        };
+        const draw = () => {
+          const A = this.initContainer(`🔢 Penjaga Angka · Soal ${rd + 1}/3`);
+          const count = itm.filter(x => x === 1).length;
+          A.add([Card(this, 870, 205, 760, 175, 0xf4fbeF, 0x9cc98f, 3, 16), Card(this, 870, 410, 760, 160, 0xfff8e7, 0xd9a441, 4, 16), T(this, 870, 345, `🧺 Keranjang: ${count} dari ${tgt} Apel`, 23, '#6e4f1a')]);
+          itm.forEach((inb, i) => {
+            const row = itm.slice(0, i).filter(x => x === inb).length;
+            const apl = this.add.text(520 + (row % 9) * 85, (inb ? 395 : 140) + Math.floor(row / 9) * 60, '🍎', { fontSize: '50px' }).setInteractive({ draggable: true, useHandCursor: true });
+            apl.on('dragstart', () => { apl.px = apl.x; apl.py = apl.y; });
+            apl.on('drag', (ptr, dx, dy) => { apl.x = dx; apl.y = dy; });
+            apl.on('dragend', (ptr) => {
+              SFX.pop(); if (Math.hypot(ptr.x - ptr.downX, ptr.y - ptr.downY) < 10) itm[i] = 1 - itm[i]; else itm[i] = ptr.y > 325 ? 1 : 0;
+              if (itm[i]) SFX.count(itm.filter(x => x).length); draw();
+            }); A.add(apl);
+          });
+          A.add(Btn(this, 730, 540, `🤝 Bantuan ${hlp.name}`, () => { S.helps++; SFX.assist(); const c = itm.filter(x => x).length; Say(this, c < tgt ? `Kurang ${tgt - c} lagi!` : (c > tgt ? `Lebih ${c - tgt} nih!` : `Pas ${tgt}! Cek Jawaban!`)); }, 270, 0x0d6b82, 20));
+          const chk = Btn(this, 1010, 540, 'Cek Jawaban ✓', () => {
+            if (this.isProcessing) return; this.isProcessing = true; chk.setEnabled(false);
+            const c = itm.filter(x => x).length;
+            if (c === tgt) { SFX.yay(); this.setFeedback('Horeee! Pas sekali!', true); this.time.delayedCall(950, () => { rd++; rd < 3 ? next() : finish(this, ROLES[roleIdx]); }); }
+            else { SFX.nay(); this.setFeedback(c < tgt ? `Kurang ${tgt - c} lagi!` : `Kepenuhan ${c - tgt} apel!`, false); this.time.delayedCall(800, () => { this.isProcessing = false; chk.setEnabled(true); }); }
+          }, 210, 0x3f8f3a, 22); A.add(chk);
+        }; next();
+      }
+
+      /* MISI 2 */
+      mhuruf(roleIdx, act, hlp) {
+        let rd = 0; const B = shuf([['🍎', 'Apel', 'A'], ['⚽', 'Bola', 'B'], ['🥕', 'Wortel', 'W'], ['🐱', 'Kucing', 'K'], ['🐟', 'Ikan', 'I'], ['🍌', 'Pisang', 'P'], ['🍓', 'Stroberi', 'S'], ['🏠', 'Rumah', 'R']]).slice(0, 4);
+        let elim = [];
+        const draw = () => {
+          this.isProcessing = false; elim = []; const [ic, w, ans] = B[rd];
+          const A = this.initContainer(`🔤 Penjaga Huruf · Soal ${rd + 1}/4`);
+          A.add([Card(this, 870, 240, 720, 220, 0xf6fbf2, 0x9cc98f, 4, 20), T(this, 870, 190, ic, 96), T(this, 870, 290, S.mode === 'TK' ? `${w} (Awalnya: ?)` : `_ ${w.slice(1)}`, 32, '#214d1f')]);
+          const chs = shuf([ans, ...shuf([...'ABCDEFGHIJKLMNOPRSTUVW'].filter(c => c !== ans)).slice(0, 3)]);
+          const btns = [];
+          chs.forEach((c, i) => {
+            const btn = Btn(this, 650 + i * 145, 420, c, () => {
+              if (this.isProcessing) return; this.isProcessing = true; btns.forEach(b => b.setEnabled(false));
+              if (c === ans) { SFX.yay(); btn.list[0].setFillStyle(0x27ae60); this.setFeedback('Benar!', true); this.time.delayedCall(950, () => { rd++; rd < 4 ? draw() : finish(this, ROLES[roleIdx]); }); }
+              else { SFX.nay(); btn.list[0].setFillStyle(0xe74c3c); this.setFeedback('Coba lagi!', false); this.tweens.add({ targets: btn, x: btn.x - 8, duration: 70, yoyo: true, repeat: 2, onComplete: () => { btn.list[0].setFillStyle(0x3f8f3a); btns.forEach(b => { if (!elim.includes(b.list[1].text)) b.setEnabled(true); }); this.isProcessing = false; } }); }
+            }, 120, 0x3f8f3a, 42); btns.push(btn); A.add(btn);
+          });
+          A.add(Btn(this, 870, 540, `🤝 Bantuan ${hlp.name}`, () => {
+            if (elim.length) return; S.helps++; SFX.assist();
+            shuf(btns.filter(b => b.list[1].text !== ans)).slice(0, 2).forEach(b => { elim.push(b.list[1].text); b.setEnabled(false); b.list[0].setFillStyle(0xd0d5cc); });
+            Say(this, '2 pilihan salah sudah dihilangkan!');
+          }, 300, 0x0d6b82, 21));
+          Say(this, `Tebak huruf awal ${w}!`);
+        }; draw();
+      }
+
+      /* MISI 3 (FIXED HITBOX & DRAG EVENT) */
+      mwarna(roleIdx, act, hlp) {
+        const POTS = [
+          { colorName: 'Merah', shapeName: 'Bulat', ic: '🔴', col: 0xe63946, shapeIc: '⭕' },
+          { colorName: 'Oranye', shapeName: 'Kotak', ic: '🟧', col: 0xf4801a, shapeIc: '⏹️' },
+          { colorName: 'Hijau', shapeName: 'Segitiga', ic: '🟢', col: 0x3fa34d, shapeIc: '🔺' },
+          { colorName: 'Ungu', shapeName: 'Bintang', ic: '🟣', col: 0x8e5bd0, shapeIc: '⭐' }
+        ];
+        const VEGGIES = shuf([
+          { e: '🍅', n: 'Tomat', c: 'Merah', desc: 'Bulat Merah' }, { e: '🥕', n: 'Wortel', c: 'Oranye', desc: 'Kotak Oranye' },
+          { e: '🥒', n: 'Timun', c: 'Hijau', desc: 'Segitiga Hijau' }, { e: '🍆', n: 'Terong', c: 'Ungu', desc: 'Bintang Ungu' },
+          { e: '🍓', n: 'Stroberi', c: 'Merah', desc: 'Bulat Merah' }, { e: '🥦', n: 'Brokoli', c: 'Hijau', desc: 'Segitiga Hijau' }
+        ]).map(v => Object.assign(v, { placed: false }));
+        let sel = -1, hi = -1;
+
+        const place = (vI, pI) => {
+          if (VEGGIES[vI].c === POTS[pI].colorName) {
+            VEGGIES[vI].placed = true; sel = -1; hi = -1; draw();
+            if (VEGGIES.every(v => v.placed)) { SFX.yay(); this.setFeedback('Hebat! Semua pot terisi!', true); this.time.delayedCall(1000, () => finish(this, ROLES[roleIdx])); }
+            else { SFX.pop(); this.setFeedback('Cocok!', true); }
+          } else { SFX.nay(); sel = -1; draw(); this.setFeedback('Belum cocok, coba pot lain!', false); }
+        };
+
+        const draw = () => {
+          const A = this.initContainer('🎨 Penjaga Warna & Bentuk');
+
+          POTS.forEach((p, k) => {
+            const x = 560 + k * 200;
+            const c = VEGGIES.filter(v => v.placed && v.c === p.colorName).length;
+            const isT = hi === k;
+            A.add([
+              Card(this, x, 410, 180, 150, 0xfbf6ee, isT ? 0xffd700 : p.col, isT ? 7 : 4, 18),
+              T(this, x, 360, `${p.ic} ${p.colorName}`, 22, '#2b3a2b'),
+              T(this, x, 395, `${p.shapeIc} ${p.shapeName}`, 19, '#4a6b44'),
+              T(this, x, 445, '🌱'.repeat(c) || '— kosong —', 22, '#2c8a2c')
+            ]);
+            // PERBAIKAN: Gunakan invisible zone untuk area klik POT yang 100% akurat
+            const zone = this.add.zone(x, 410, 180, 150).setInteractive({ useHandCursor: true });
+            zone.on('pointerdown', () => { if (sel >= 0) place(sel, k); }); A.add(zone);
+          });
+
+          VEGGIES.forEach((v, i) => {
+            if (v.placed) return;
+            const x = 550 + i * 125;
+            const isS = sel === i;
+            const c = this.add.container(x, 205);
+
+            // PERBAIKAN FATAL BUG 2: Hit Area HARUS berpusat di 0,0 karena elemen di-draw di -55 sampai +55
+            c.setInteractive(new Phaser.Geom.Rectangle(-55, -55, 110, 110), Phaser.Geom.Rectangle.Contains);
+            this.input.setDraggable(c); c.input.cursor = 'pointer';
+
+            c.add([
+              Card(this, 0, 0, 110, 110, isS ? 0xfff0c2 : 0xffffff, isS ? 0xff9f1c : 0xbfe3b4, 4, 16),
+              this.add.text(0, -25, v.e, { fontSize: '42px' }).setOrigin(0.5),
+              T(this, 0, 30, `${v.n}\n${v.desc}`, 15, '#2b3a2b')
+            ]); A.add(c);
+
+            c.on('dragstart', () => { c.px = c.x; c.py = c.y; A.bringToTop(c); c.setScale(1.08); });
+            c.on('drag', (ptr, dx, dy) => { c.x = dx; c.y = dy; });
+            c.on('dragend', (ptr) => {
+              c.setScale(1.0);
+              // PERBAIKAN: Gunakan koordinat Absolute POINTER untuk mengecek drop (100% Fools proof)
+              if (Math.hypot(ptr.x - ptr.downX, ptr.y - ptr.downY) < 10) { sel = sel === i ? -1 : i; draw(); }
+              else {
+                const dropX = ptr.x; const dropY = ptr.y;
+                const match = POTS.findIndex((p, k) => Math.abs(dropX - (560 + k * 200)) < 100 && Math.abs(dropY - 410) < 100);
+                if (match >= 0) place(i, match); else draw(); // Snap back jika meleset
+              }
+            });
+          });
+
+          A.add(Btn(this, 870, 540, `🤝 Bantuan ${hlp.name}`, () => {
+            S.helps++; SFX.assist(); const u = VEGGIES.find(v => !v.placed);
+            if (u) { hi = POTS.findIndex(p => p.colorName === u.c); draw(); Say(this, `Coba letakkan ${u.n} ke Pot ${POTS[hi].colorName}!`); }
+          }, 300, 0x0d6b82, 21));
+        }; draw(); Say(this, 'Masukkan sayuran ke pot yang cocok!');
+      }
+
+      /* MISI 4 (FIXED HITBOX) */
+      mkata(roleIdx, act, hlp) {
+        let rd = 0;
+        const W = shuf(S.mode === 'TK' ? [['APEL', '🍎'], ['BOLA', '⚽'], ['IKAN', '🐟'], ['BUKU', '📖']] : [['RUMAH', '🏠'], ['POHON', '🌳'], ['BUNGA', '🌸'], ['PISANG', '🍌']]).slice(0, 3);
+        let tw = '', te = '', sc = [], pl = [];
+
+        const next = () => {
+          this.isProcessing = false; tw = W[rd][0]; te = W[rd][1]; pl = [];
+          do { sc = shuf([...tw]); } while (sc.join('') === tw && tw.length > 2);
+          draw(); Say(this, `Susun huruf jadi kata "${tw}"!`);
+        };
+
+        const chk = () => {
+          this.isProcessing = true;
+          if (pl.map(i => sc[i]).join('') === tw) { SFX.yay(); this.setFeedback('Hore! Tersusun rapi!', true); this.time.delayedCall(1000, () => { rd++; rd < 3 ? next() : finish(this, ROLES[roleIdx]); }); }
+          else { SFX.nay(); this.setFeedback('Belum pas, susun lagi yuk!', false); this.time.delayedCall(900, () => { pl = []; this.isProcessing = false; draw(); }); }
+        };
+
+        const draw = () => {
+          const A = this.initContainer(`📝 Penjaga Kata · Soal ${rd + 1}/3`);
+          A.add(T(this, 870, 185, te, 92));
+          const sx = 870 - (tw.length * 85) / 2 + 42;
+          for (let i = 0; i < tw.length; i++) {
+            const x = sx + i * 85; const has = pl[i] != null;
+            A.add([Card(this, x, 315, 74, 84, 0xffffff, 0x9cc98f, 4, 14)]);
+
+            // PERBAIKAN: Gunakan invisible zone untuk slot
+            const zone = this.add.zone(x, 315, 74, 84).setInteractive({ useHandCursor: true });
+            zone.on('pointerdown', () => { if (this.isProcessing || !has) return; pl.splice(i, 1); SFX.click(); draw(); });
+            A.add(zone);
+
+            if (S.mode === 'TK' && !has) A.add(T(this, x, 315, tw[i], 34, '#d8e8d5'));
+            if (has) A.add(T(this, x, 315, sc[pl[i]], 40, '#2c6e2a'));
+          }
+
+          const bx = 870 - (sc.length * 90) / 2 + 45;
+          sc.forEach((l, i) => {
+            const u = pl.includes(i);
+            const b = Btn(this, bx + i * 90, 435, l, () => { if (this.isProcessing || u || pl.length >= tw.length) return; pl.push(i); SFX.pop(); draw(); if (pl.length === tw.length) chk(); }, 76, u ? 0xcccccc : 0x3f8f3a, 36);
+            if (u) b.setEnabled(false); A.add(b);
+          });
+
+          A.add([
+            Btn(this, 730, 540, `🤝 Bantuan ${hlp.name}`, () => {
+              if (this.isProcessing || pl.length >= tw.length) return; S.helps++; SFX.assist();
+              const req = tw[pl.length]; const av = sc.findIndex((c, i) => c === req && !pl.includes(i));
+              if (av >= 0) { pl.push(av); Say(this, `${hlp.name} membantu meletakkan huruf "${req}"!`); draw(); if (pl.length === tw.length) chk(); }
+            }, 270, 0x0d6b82, 20),
+            Btn(this, 1010, 540, 'Ulangi ↺', () => { if (this.isProcessing) return; pl = []; SFX.click(); draw(); }, 190, 0x6aa84f, 21)
+          ]);
+        }; next();
+      }
+    }
+
+    function finish(s, r) {
+      if (!S.done.includes(r.id)) S.done.push(r.id);
+      S.progress = S.done.length * 25; save(); SFX.yay();
+      Base(s, ''); s.containerActive && s.containerActive.destroy();
+      const W = s.add.container(0, 0).setDepth(12);
+      W.add([T(s, 870, 180, '⭐🌟⭐', 70), T(s, 870, 270, 'Misi Selesai!', 48, '#2c6e2a'), T(s, 870, 340, `Terima kasih, ${r.n}!`, 30, '#2b3a2b'), T(s, 870, 395, r.eff, 24, '#4a7c44')]);
+      Talk(s, { 25: 'Tunas pertama tumbuh!', 50: 'Setengah kebun kembali hijau!', 75: 'Sedikit lagi!', 100: 'Semua misi selesai!' }[S.progress], () => Sync.barrier('mission' + S.progress, null, () => S.progress < 100 ? s.scene.restart() : s.scene.start('Final'), s), 'Lanjutkan!');
+    }
+
+    class FinalScene extends Phaser.Scene {
+      constructor() { super('Final'); }
+      create() {
+        const endGame = all => { if (all.includes('menu')) this.scene.start('Menu'); else { resetGame(); this.scene.start('Setup'); } };
+        S.progress = 100; save(); Base(this, 'Kebun Ceria Pulih 100%!');
+        T(this, 870, 120, '🏆 KEBUN CERIA PULIH SEMPURNA! 🏆', 38, '#2c6e2a');
+        T(this, 870, 165, 'Bintang Penghargaan Kerja Sama Tim', 24, '#4a7c44');
+        const tt = ['Ahli Berhitung!', 'Sahabat Membaca!', 'Seniman Kebun Ceria!', 'Perangkai Kata Ceria!'];
+        S.players.forEach((p, i) => {
+          const y = 225 + i * 68; Card(this, 870, y, 740, 58, 0xf6fbf2, 0x9cc98f, 3, 14);
+          T(this, 540, y, p.avatar, 36); T(this, 680, y, p.name, 22, '#214d1f'); T(this, 980, y, `⭐ ${tt[i % 4]}`, 19, '#b26a00');
+        });
+        const y2 = 225 + S.players.length * 68 + 25;
+        T(this, 870, y2, `🤝 Bantuan Teman Digunakan: ${S.helps} kali!`, 22, '#0d6b82');
+        Btn(this, 730, Math.min(620, y2 + 95), 'Main Lagi', () => Sync.barrier('final', 'again', endGame, this), 320, 0x3f8f3a, 21);
+        Btn(this, 1010, Math.min(620, y2 + 95), 'Menu Utama', () => Sync.barrier('final', 'menu', endGame, this), 180, 0x5aa94c, 21);
+        Talk(this, ['Hore! Kebun Ceria mekar penuh bunga!', 'Kalian adalah Tim Penjaga Kebun terbaik!'], null, 'Hore!');
+      }
+    }
+
+    GAME = new Phaser.Game({ type: Phaser.AUTO, autoFocus: false, width: 1280, height: 720, parent: 'game', backgroundColor: '#d8f1ff', scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH }, dom: { createContainer: true }, scene: [MenuScene, SetupScene, IntroScene, PlayScene, FinalScene] });
+  </script>
+</body>
+
+</html>
